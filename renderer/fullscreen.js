@@ -17,10 +17,47 @@ const resetButton = $('fs-reset');
 const skipButton = $('fs-skip');
 let lastModeLabel = '';
 
+// ── 时间字号自适应：长时长（含小时）时收缩字号，避免数字压住进度环 ─────────────
+const FS_RING_INNER_RATIO = 500 / 600;   // 环直径 / 画布边长（r=250）
+let lastTimeFitKey = '';
+
+function measureTextWidth(el) {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const w = range.getBoundingClientRect().width;
+  if (range.detach) range.detach();
+  return w;
+}
+
+function fitTimeText(text) {
+  if (!text) return;
+  const wrap = document.querySelector('.fs-ring-wrap');
+  const avail = Math.max(120, (wrap ? wrap.clientWidth : 600) * FS_RING_INNER_RATIO - 28);
+  const key = `${text.length}@${Math.round(avail)}`;
+  if (key === lastTimeFitKey) return;
+
+  timeEl.style.fontSize = '';               // 先回到 CSS 基准字号测自然宽度
+  const base = parseFloat(getComputedStyle(timeEl).fontSize) || 100;
+  const natural = measureTextWidth(timeEl);
+  const size = natural > avail
+    ? Math.max(40, Math.floor(base * avail / natural))
+    : base;
+  timeEl.style.fontSize = `${size}px`;
+  lastTimeFitKey = key;
+}
+
+function refitTime() {
+  lastTimeFitKey = '';
+  fitTimeText(timeEl.textContent);
+}
+window.addEventListener('resize', refitTime);
+document.fonts?.ready?.then(refitTime);
+
 // ── 主窗口计时状态渲染 ──
 function render(d) {
   if (!d) return;
   timeEl.textContent = d.timeText;
+  fitTimeText(d.timeText);
   lastModeLabel = d.modeLabel || '';
   if (!showClock) labelEl.textContent = lastModeLabel;
   $('fs-task').textContent = d.task || '专注工作';

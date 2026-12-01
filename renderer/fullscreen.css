@@ -126,6 +126,7 @@ body.clock-mode .fs-ring {
   line-height: 1;
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   color: var(--ink);
 }
 

@@ -124,6 +124,49 @@ const fmtT = (s) => {
     : `${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
 };
 
+// ── 时间字号自适应：数字始终收在禅圆内缘，不压到进度环 ─────────────────────────
+const TIME_INNER_RATIO = 190 / 220;   // 禅圆内缘直径 / 画布边长（r=97、描边 4）
+let lastTimeFitKey = '';
+
+function ringInnerWidth() {
+  const face = timeEl.closest('.clock-face');
+  const w = face ? face.clientWidth : 178;
+  return Math.max(80, w * TIME_INNER_RATIO - 14);   // 内缘两侧各留 7px 呼吸
+}
+
+function measureTextWidth(el) {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const w = range.getBoundingClientRect().width;
+  if (range.detach) range.detach();
+  return w;
+}
+
+function fitTimeText(text) {
+  // 极简模式不显示禅圆，保持 CSS 里的大字号即可。
+  if (appEl.classList.contains('compact')) {
+    timeEl.style.fontSize = '';
+    lastTimeFitKey = '';
+    return;
+  }
+  const avail = ringInnerWidth();
+  const key = `${text.length}@${Math.round(avail)}`;
+  if (key === lastTimeFitKey) return;
+
+  // 测量期间关闭 font-size 过渡，否则读到的仍是过渡中的旧字号。
+  timeEl.style.transition = 'none';
+  timeEl.style.fontSize = '';               // 先回到 CSS 基准字号测自然宽度
+  const base = parseFloat(getComputedStyle(timeEl).fontSize) || 48;
+  const natural = measureTextWidth(timeEl);
+  const size = natural > avail
+    ? Math.max(22, Math.floor(base * avail / natural))
+    : base;
+  timeEl.style.fontSize = `${size}px`;
+  void timeEl.offsetWidth;                  // 提交新字号后再恢复过渡
+  timeEl.style.transition = '';
+  lastTimeFitKey = key;
+}
+
 let quoteTransitionTimer = null;
 function showQuote() {
   if (!dailyQuote) return;
@@ -188,9 +231,11 @@ function updateDots() {
 }
 
 function updateDisplay() {
-  timeEl.textContent = preRoll
+  const timeText = preRoll
     ? fmtT(preRoll)
     : fmtT(mode === 'stopwatch' ? elapsed : remaining);
+  timeEl.textContent = timeText;
+  fitTimeText(timeText);
   updateRing();
   const labels = {
     focus:     (n) => `第 ${n} 轮`,
@@ -923,4 +968,10 @@ $('btn-test-rin').addEventListener('click', () => {
 });
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
+// 网络字体加载完成后重新校准字号：回退字体的数字宽度与 EB Garamond 不同。
+document.fonts?.ready?.then(() => {
+  lastTimeFitKey = '';
+  updateDisplay();
+});
+
 setMode('focus');
