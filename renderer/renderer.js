@@ -60,6 +60,10 @@ let segRemaining = 0;     // 倒计时：本段开始时的剩余秒数
 let lastDisplaySec = 0;   // 上次刷新显示的秒数（用于检测后台/休眠后的大跳变）
 let lastTrayText = '';    // 托盘标题去重（250ms tick 下避免重复 setTitle）
 
+// 自由倒计时预备阶段：点击开始后先 3-2-1 倒数，再正式计时
+let preRoll = 0;          // 预备剩余秒数（0 = 不在预备阶段）
+let preRollTimerId = null;
+
 const CIRC_ENSO = 2 * Math.PI * 97;   // r=97 禅圆周长（逆时针进度环）
 
 // ── 音频：直接用 HTMLAudioElement，无需管理 AudioContext 状态 ─────────────────
@@ -184,7 +188,9 @@ function updateDots() {
 }
 
 function updateDisplay() {
-  timeEl.textContent = fmtT(mode === 'stopwatch' ? elapsed : remaining);
+  timeEl.textContent = preRoll
+    ? fmtT(preRoll)
+    : fmtT(mode === 'stopwatch' ? elapsed : remaining);
   updateRing();
   const labels = {
     focus:     (n) => `第 ${n} 轮`,
@@ -193,7 +199,7 @@ function updateDisplay() {
     stopwatch: ()  => '正计时',
     countdown: ()  => '自由倒计时',
   };
-  sessionEl.textContent = labels[mode](session);
+  sessionEl.textContent = preRoll ? '准备开始' : labels[mode](session);
   updateDots();
   sendFsState();
 }
@@ -202,12 +208,12 @@ function updateDisplay() {
 function sendFsState() {
   const api = window.electronAPI;
   if (!api || !api.sendFsState) return;
-  const sec = mode === 'stopwatch' ? elapsed : remaining;
+  const sec = preRoll ? preRoll : (mode === 'stopwatch' ? elapsed : remaining);
   let ratio = mode === 'stopwatch'
     ? (elapsed % 3600) / 3600
     : (totalSecs ? remaining / totalSecs : 1);
   ratio = Math.max(0, Math.min(1, ratio));
-  const modeLabel = {
+  const modeLabel = preRoll ? '准备开始' : {
     focus:     () => `第 ${session} 轮`,
     short:     () => '小憩中',
     long:      () => '深度休息',
@@ -318,12 +324,13 @@ function setPlayIcon(playing) {
 // ── Tray ─────────────────────────────────────────────────────────────────────
 function notifyTray() {
   const sec = mode === 'stopwatch' ? elapsed : remaining;
-  const text = running ? `run:${sec}` : 'idle';
+  const active = running && !preRoll;   // 预备阶段托盘保持空闲显示
+  const text = active ? `run:${sec}` : 'idle';
   if (text === lastTrayText) return;        // 秒数未变则不重复刷新托盘
   lastTrayText = text;
   window.electronAPI?.timerTick({
     remaining: sec,
-    running,
+    running: active,
   });
 }
 
@@ -563,6 +570,7 @@ function onComplete(completedMode = mode) {
 
 // ── Mode ─────────────────────────────────────────────────────────────────────
 function setMode(m) {
+  clearPreRoll();
   mode = m;
   document.querySelectorAll('.mode-btn').forEach(b =>
     b.classList.toggle('active', b.dataset.mode === m)
@@ -596,8 +604,57 @@ function setMode(m) {
   notifyTray();
 }
 
+// ── 预备阶段（自由倒计时）：3-2-1 后正式开始 ──────────────────────────────────
+function clearPreRoll() {
+  if (preRollTimerId) { clearInterval(preRollTimerId); preRollTimerId = null; }
+  preRoll = 0;
+}
+
+function beginSegment() {
+  if (!sessionStart) {
+    sessionStart = new Date();
+    calendarSessionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  }
+  // 用单调时钟计量持续时间，系统修改日期/时间不会改变计时长度。
+  segStartTs = performance.now();
+  segRemaining = remaining;
+  lastDisplaySec = mode === 'stopwatch' ? elapsed : remaining;
+  appEl.classList.add('running');
+  setPlayIcon(true);
+  playWoodenFish();                      // 开始三声木鱼
+  timerId = setInterval(tick, 250);      // 250ms 刷新，归零时刻更及时
+  updateDisplay();
+}
+
+function startPreRoll() {
+  preRoll = 3;
+  appEl.classList.add('running');
+  setPlayIcon(true);
+  updateDisplay();
+  notifyTray();
+  preRollTimerId = setInterval(() => {
+    preRoll--;
+    if (preRoll > 0) { updateDisplay(); return; }
+    preRollTimerId = null;
+    preRoll = 0;
+    beginSegment();
+  }, 1000);
+}
+
 // ── Play / Pause ─────────────────────────────────────────────────────────────
 function togglePlay() {
+  if (preRoll) {
+    // 预备阶段再次点击播放键：取消本次开始，不进入计时
+    clearPreRoll();
+    running = false;
+    appEl.classList.remove('running');
+    setPlayIcon(false);
+    playPauseTone();
+    updateDisplay();
+    updateSaveBtn();
+    notifyTray();
+    return;
+  }
   running = !running;
   if (running) {
     if (mode !== 'stopwatch' && remaining <= 0) {
@@ -606,18 +663,13 @@ function togglePlay() {
       if (mode === 'focus')     durInput.value = cfg.focusMins;
       if (mode === 'countdown') durInput.value = cfg.countdownMins;
     }
-    if (!sessionStart) {
-      sessionStart = new Date();
-      calendarSessionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    // 自由倒计时从满时长启动时先 3-2-1 预备再正式计时；暂停后继续跑不延时。
+    if (mode === 'countdown' && remaining === totalSecs) {
+      startPreRoll();
+      updateSaveBtn();
+      return;
     }
-    // 用单调时钟计量持续时间，系统修改日期/时间不会改变计时长度。
-    segStartTs = performance.now();
-    segRemaining = remaining;
-    lastDisplaySec = mode === 'stopwatch' ? elapsed : remaining;
-    appEl.classList.add('running');
-    setPlayIcon(true);
-    playWoodenFish();                      // 开始三声木鱼
-    timerId = setInterval(tick, 250);      // 250ms 刷新，归零时刻更及时
+    beginSegment();
   } else {
     // 暂停：按时间戳立即结算本段，冻结显示值
     if (segStartTs) {
@@ -640,6 +692,7 @@ function togglePlay() {
 
 // ── Reset ─────────────────────────────────────────────────────────────────────
 function resetTimer() {
+  clearPreRoll();
   clearInterval(timerId); timerId = null;
   running = false; sessionStart = null; calendarSessionId = null;
   elapsed = 0;
@@ -661,6 +714,15 @@ function resetTimer() {
 
 // ── Skip ─────────────────────────────────────────────────────────────────────
 function skipNext() {
+  if (preRoll) {
+    // 预备阶段点击跳过：略过 3-2-1，立即正式开始计时
+    clearPreRoll();
+    beginSegment();
+    updateSaveBtn();
+    notifyTray();
+    return;
+  }
+  clearPreRoll();
   clearInterval(timerId); timerId = null;
   running = false; sessionStart = null; calendarSessionId = null;
   segStartTs = 0; frozenElapsed = 0; lastTrayText = '';
